@@ -1,6 +1,10 @@
 // Thunderbird 140+. The adapter neither renders mail HTML nor changes message flags.
 const LIMIT = 100;
 const DAY = 86_400_000;
+const CHAT_CHARS = 2400;
+// getFull has no byte-range overload. Do not fetch an unbounded MIME tree
+// just because the user opened a thread containing an exceptionally large mail.
+const CHAT_MIME_LIMIT = 32 * 1024 * 1024;
 
 export async function listAccounts() {
   const accounts = await messenger.accounts.list(false);
@@ -44,33 +48,40 @@ function header(headers, name) {
   return key ? [].concat(headers[key]).join(' ') : '';
 }
 
-// Mail and attachments never enter our DOM. Convert HTML with Thunderbird's
-// own text serializer only when no text/plain alternative is available.
-async function plain(part, root = true) {
-  if (!part || part.name || /^\s*attachment\b/i.test(header(part.headers, 'content-disposition'))) return '';
+function isFile(part) {
+  // Thunderbird sets name (even the empty string) on attachment parts.
+  return typeof part.name === 'string' || /^\s*attachment\b/i.test(header(part.headers, 'content-disposition'));
+}
+
+// Use only human-readable, non-attachment parts. Stop accumulating text as
+// soon as the caller has enough; Thunderbird alone serializes HTML to text.
+async function plain(part, root = true, limit = CHAT_CHARS + 1) {
+  if (!part || isFile(part) || limit <= 0) return '';
   const type = (part.contentType || '').split(';')[0].toLowerCase();
   if (!root && type.startsWith('message/')) return ''; // attached message
-  if (type === 'text/plain') return part.body || '';
+  if (type === 'text/plain') return (part.body || '').slice(0, limit);
   if (type === 'text/html' && part.body) {
     // Thunderbird only prefixes cited blocks with '>' when type=cite is set.
     const body = part.body.replace(/<blockquote(?=[\s>])/gi, '<blockquote type="cite"');
-    return messenger.messengerUtilities.convertToPlainText(body, { flowed: false });
+    const text = await messenger.messengerUtilities.convertToPlainText(body, { flowed: false });
+    return text.slice(0, limit);
   }
   const children = part.parts || [];
   if (type === 'multipart/alternative') {
     for (const p of [...children].sort((a, b) => Number(b.contentType === 'text/plain') - Number(a.contentType === 'text/plain'))) {
-      const body = await plain(p, false);
+      const body = await plain(p, false, limit);
       if (body.trim()) return body;
     }
     return '';
   }
-  const pieces = [];
+  let text = '';
   for (const p of children) {
-    const body = await plain(p, false);
-    if (body) pieces.push(body);
-    if (pieces.length && type === 'multipart/related') break;
+    if (text.length >= limit) break;
+    const body = await plain(p, false, limit - text.length);
+    if (body) text += (text ? '\n' : '') + body;
+    if (text && type === 'multipart/related') break;
   }
-  return pieces.join('\n');
+  return text.slice(0, limit);
 }
 
 // Only fold a trailing citation. If the author responded inline, keep those
@@ -108,16 +119,60 @@ function splitQuote(body) {
   return { text: footer ? text + '\n\n' + footer : text, quote: lines.slice(cut, end).join('\n').trim() };
 }
 
-export async function loadMessage(id) {
-  const msg = await messenger.messages.get(id);
-  const big = { text: '', quote: '', reason: 'Большое письмо. Откройте оригинал.' };
-  if (msg.size > 2 * 1024 * 1024) return big;
-  const full = await messenger.messages.getFull(id, { decrypt: false });
-  if (full.decryptionStatus === 'skipped' || full.decryptionStatus === 'fail') {
-    return { text: '', quote: '', reason: 'Зашифрованное письмо. Откройте оригинал.' };
+function filesIn(full) {
+  const files = [];
+  function visit(part) {
+    if (isFile(part)) {
+      const nativeOnly = part.contentType === 'text/x-moz-deleted' ||
+        header(part.headers, 'x-mozilla-external-attachment-url') ||
+        header(part.headers, 'x-mozilla-cloud-part');
+      files.push({
+        name: (part.name || '').replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, '').trim() || 'Вложение',
+        size: Number.isSafeInteger(part.size) && part.size >= 0 ? part.size : null,
+        partName: !nativeOnly && part.partName ? part.partName : null
+      });
+      return;
+    }
+    // A forwarded .eml is one attachment, not part of this message's chat.
+    if (part !== full && /^message\//i.test(part.contentType || '')) return;
+    for (const child of part.parts || []) visit(child);
   }
-  const body = await plain(full);
-  return body.length > 40_000 ? big : splitQuote(body);
+  visit(full);
+  return files;
+}
+
+export async function loadMessage(id) {
+  const unavailable = reason => ({ text: '', quote: '', reason, attachments: [], attachmentsUnavailable: true });
+  let full;
+  try {
+    const msg = await messenger.messages.get(id);
+    if (msg.headersOnly) return unavailable('В Thunderbird пока загружены только заголовки.');
+    if (msg.size > CHAT_MIME_LIMIT) return unavailable('Размер письма превышает 32 МБ.');
+    // Decoded getFull omits attachment bodies; unlike listAttachments or
+    // listInlineTextParts it also lets us explicitly decline decryption.
+    full = await messenger.messages.getFull(id, { decrypt: false });
+  } catch {
+    return unavailable('Не удалось загрузить содержимое письма.');
+  }
+  if (full.decryptionStatus === 'skipped' || full.decryptionStatus === 'fail') {
+    return unavailable('Зашифрованное письмо.');
+  }
+  const attachments = filesIn(full);
+  try {
+    const body = await plain(full);
+    const truncated = body.length > CHAT_CHARS;
+    const excerpt = truncated ? body.slice(0, CHAT_CHARS).replace(/[\uD800-\uDBFF]$/, '').trimEnd() : body;
+    return { ...splitQuote(excerpt), truncated, attachments };
+  } catch {
+    return { text: '', quote: '', reason: 'Не удалось прочитать текст письма.', attachments };
+  }
+}
+
+export async function openAttachment(id, partName) {
+  if (!partName) throw new Error('Вложение доступно в полном письме.');
+  const tab = await messenger.tabs.getCurrent();
+  if (!Number.isInteger(tab?.id)) throw new Error('Вкладка чата не найдена.');
+  return messenger.messages.openAttachment(id, partName, tab.id);
 }
 
 async function addresses(raw) {
@@ -146,7 +201,7 @@ async function describe({ msg, sent }, own) {
       const full = await messenger.messages.getFull(msg.id, { decrypt: false });
       headers = full.headers;
       const body = await plain(full);
-      if (body.length <= 40_000) preview = splitQuote(body).text.slice(0, 180).replace(/\s+/g, ' ');
+      preview = splitQuote(body).text.slice(0, 180).replace(/\s+/g, ' ');
     }
   } catch {
     // Offline, encrypted or moved message: still show its subject and author.
