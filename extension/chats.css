@@ -155,6 +155,22 @@ article strong { display: block; margin-bottom: .16rem; font-size: 1.12rem }
 article time { color: #405847; font-size: .9rem }
 article p, blockquote { margin: 0; white-space: pre-wrap; unicode-bidi: plaintext }
 article > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 1.8rem }
+article p { overflow-wrap: anywhere }
+.message-tools { display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end; align-self: stretch }
+.message-tools time { white-space: nowrap }
+.message-menu { position: relative; margin-bottom: .2rem }
+.message-menu summary { padding: .15rem .5rem; border-radius: .35rem; min-width: 2rem; text-align: center; line-height: 1.2; font-weight: bold }
+.message-menu summary::before { content: none }
+.message-menu summary:hover, .message-menu[open] summary { background: #e6ece5 }
+.message-menu[open] { z-index: 1 }
+.message-menu button { position: absolute; right: 0; top: 100%; width: max-content; max-width: 70vw; box-shadow: 0 3px 12px #14271a22 }
+.message-files { list-style: none; display: grid; gap: .4rem; margin: .55rem 0 0; padding: 0 }
+.message-file { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .7rem; max-width: 100%; text-align: start }
+.message-file span { overflow-wrap: anywhere; min-width: 0 }
+.message-file small, .message-note { color: #405847 }
+.message-note { display: block; margin-top: .5rem }
+.message-full { display: block; margin-top: .55rem }
+
 details { margin-top: .28rem; font-size: 1.04rem; color: var(--muted) }
 summary { cursor: pointer; list-style: none }
 summary::before { display: inline-block; content: ""; width: .38em; height: .38em; border: solid currentColor; border-width: 0 .09em .09em 0; transform: rotate(-45deg); margin: 0 .55em .1em .12em }

@@ -1,4 +1,4 @@
-import { listAccounts, loadThreads, loadMessage, openOriginal, replyOriginal, composeNew } from './mail.mjs';
+import { listAccounts, loadThreads, loadMessage, openOriginal, openAttachment, replyOriginal, composeNew } from './mail.mjs';
 
 const $ = id => document.getElementById(id);
 const feed = $('feed'), account = $('account'), query = $('query'), list = $('threads');
@@ -225,6 +225,14 @@ window.addEventListener('storage', event => {
   }
 });
 
+const fileNumber = new Intl.NumberFormat('ru', { maximumFractionDigits: 1 });
+function fileSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '';
+  if (bytes < 1024) return fileNumber.format(bytes) + ' Б';
+  if (bytes < 1048576) return fileNumber.format(bytes / 1024) + ' КБ';
+  return fileNumber.format(bytes / 1048576) + ' МБ';
+}
+
 function messageBubble(msg, body) {
   const card = el('article');
   card.dataset.messageId = msg.id;
@@ -235,10 +243,11 @@ function messageBubble(msg, body) {
   } else {
     card.append(el('strong', msg.sender));
   }
-  const text = el('p', body?.text || body?.reason || (body ? 'Нет текста для показа.' : 'Не удалось прочитать письмо.'));
   const line = el('div');
   const content = el('div');
-  content.append(text);
+  if (body?.text || body?.reason || !body?.attachments?.length) {
+    content.append(el('p', body?.text || body?.reason || (body ? 'Нет текста для показа.' : 'Не удалось прочитать письмо.')));
+  }
   if (body?.quote) {
     const details = el('details');
     const summary = el('summary', 'Показать цитату');
@@ -246,17 +255,80 @@ function messageBubble(msg, body) {
     details.append(summary, el('blockquote', body.quote));
     content.append(details);
   }
-  line.append(content, time(msg.date));
-  card.append(line);
-  if (!body?.text) {
-    const open = el('button', 'Открыть письмо');
-    open.onclick = () => native(open, openOriginal, msg.id);
-    card.append(open);
+  if (body?.attachments?.length) {
+    const files = el('ul');
+    files.className = 'message-files';
+    files.setAttribute('aria-label', 'Вложения');
+    for (const { name, size, partName } of body.attachments) {
+      const row = el('li');
+      const file = el('button');
+      file.type = 'button';
+      file.className = 'message-file';
+      const label = el('span', name);
+      label.dir = 'auto';
+      file.append(label);
+      const sizeText = fileSize(size);
+      if (sizeText) file.append(el('small', sizeText));
+      if (!partName) file.title = 'Посмотреть в полном письме';
+      file.onclick = partName
+        ? () => native(file, () => openAttachment(msg.id, partName), msg.id, 'вложение')
+        : () => native(file, openOriginal, msg.id);
+      row.append(file);
+      files.append(row);
+    }
+    content.append(files);
   }
+  if (body?.attachmentsUnavailable) {
+    const note = el('small', 'Список вложений доступен в полном письме.');
+    note.className = 'message-note';
+    content.append(note);
+  }
+
+  const originalButton = label => {
+    const button = el('button', label);
+    button.type = 'button';
+    button.onclick = () => native(button, openOriginal, msg.id);
+    return button;
+  };
+  if (body?.truncated || !body || body.reason || body.attachmentsUnavailable) {
+    const full = originalButton(body?.truncated && body?.text ? 'Развернуть в Thunderbird' : 'Открыть полное письмо');
+    full.className = 'message-full';
+    content.append(full);
+  }
+
+  const tools = el('div');
+  tools.className = 'message-tools';
+  const actions = el('details');
+  actions.className = 'message-menu';
+  actions.name = 'message-actions';
+  const summary = el('summary', '⋯');
+  summary.setAttribute('aria-label', 'Действия с письмом');
+  summary.title = 'Действия с письмом';
+  const original = originalButton('Открыть полное письмо');
+  original.onclick = async () => {
+    await native(original, openOriginal, msg.id);
+    actions.open = false;
+  };
+  actions.append(summary, original);
+  card.oncontextmenu = event => {
+    if (event.defaultPrevented || window.getSelection()?.toString() || event.target.closest('button, summary')) return;
+    event.preventDefault();
+    actions.open = true;
+    original.focus();
+  };
+  actions.onkeydown = event => {
+    if (event.key !== 'Escape' || !actions.open) return;
+    event.preventDefault();
+    actions.open = false;
+    summary.focus();
+  };
+  tools.append(actions, time(msg.date));
+  line.append(content, tools);
+  card.append(line);
   return card;
 }
 
-async function native(button, fn, id) {
+async function native(button, fn, id, noun = 'письмо') {
   const rev = revision;
   $('error').textContent = '';
   button.disabled = true;
@@ -264,10 +336,10 @@ async function native(button, fn, id) {
     await fn(id);
   } catch {
     if (rev === revision) {
-      $('error').textContent = 'Thunderbird не смог открыть письмо. Обновите список и попробуйте ещё раз.';
+      $('error').textContent = 'Thunderbird не смог открыть ' + noun + '. Обновите список и попробуйте ещё раз.';
     }
   } finally {
-    if (rev === revision) button.disabled = false;
+    button.disabled = false;
   }
 }
 
@@ -476,8 +548,13 @@ async function showThread(thread, button, size = 20, updating = false) {
   const first = messages.findIndex(msg => cards.has(String(msg.id)));
   if (first >= 0) size = Math.max(size, messages.length - first);
   const page = messages.slice(-size);
-  const results = await Promise.allSettled(page.map(msg => cards.has(String(msg.id)) ? null : loadMessage(msg.id)));
-  if (rev !== revision) return;
+  const results = [];
+  // Bound simultaneous MIME parsing, especially for messages with large files.
+  for (let i = 0; i < page.length; i += 3) {
+    results.push(...await Promise.allSettled(page.slice(i, i + 3)
+      .map(msg => cards.has(String(msg.id)) ? null : loadMessage(msg.id))));
+    if (rev !== revision) return;
+  }
   const top = feed.scrollTop;
   const follow = feed.scrollHeight - feed.clientHeight - top < 32;
   feed.replaceChildren();
