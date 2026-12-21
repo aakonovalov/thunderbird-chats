@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Чаты</title>
+  <link rel="icon" href="icons/chats.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="chats.css">
+  <script type="module" src="chats.mjs"></script>
+  <script type="module" src="display.mjs"></script>
+</head>
+<body>
+  <aside aria-labelledby="heading">
+    <header>
+      <div class="bar">
+        <h1 id="heading">Цепочки</h1>
+        <div class="sidebar-tools">
+          <button id="refresh" title="Обновить список" aria-label="Обновить список">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/></svg>
+          </button>
+          <details id="chat-settings">
+            <summary title="Настройки чатов" aria-label="Настройки чатов">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 3-.8 2.5L6 6.8l-2.6-.6L2 8.7l1.8 2v2.6l-1.8 2 1.4 2.5 2.6-.6 2.2 1.3.8 2.5h3l.8-2.5 2.2-1.3 2.6.6 1.4-2.5-1.8-2v-2.6l1.8-2-1.4-2.5-2.6.6-2.2-1.3L12 3z" transform="translate(1.5 0)"/><circle cx="12" cy="12" r="2.8"/></svg>
+            </summary>
+            <div class="settings-panel">
+              <label id="account-picker" for="account" hidden>Учётная запись
+                <select id="account" aria-label="Учётная запись"></select>
+              </label>
+              <label id="scale-picker" for="scale">Масштаб
+                <select id="scale" aria-label="Масштаб чатов">
+                  <option value="small">Мелкий</option>
+                  <option value="normal" selected>Обычный</option>
+                  <option value="large">Крупный</option>
+                </select>
+              </label>
+              <div id="correspondents-settings" hidden>
+                <label for="allowed">Показывать чаты с адресами</label>
+                <textarea id="allowed" rows="2" placeholder="По одному адресу на строку" aria-describedby="allowed-help" spellcheck="false"></textarea>
+                <small id="allowed-help">Пустой список показывает все чаты.</small>
+                <label for="new-to">Получатель для «Нового чата»</label>
+                <input id="new-to" type="email" autocomplete="off" spellcheck="false" placeholder="Адрес почты" aria-describedby="new-to-help">
+                <small id="new-to-help">Если поле пустое, подставится единственный адрес из списка выше.</small>
+                <button id="save-correspondents" type="button">Сохранить</button>
+                <div id="correspondents-status" role="status"></div>
+              </div>
+              <label id="read-picker">
+                <input id="mark-read" type="checkbox" disabled>
+                Отмечать просмотренные письма прочитанными и в Gmail
+              </label>
+              <label id="quote-picker">
+                <input id="keep-reply-quote" type="checkbox" disabled>
+                Переносить ответ с цитатой и подписью Thunderbird
+              </label>
+              <div id="quote-permission-status" role="status"></div>
+            </div>
+          </details>
+        </div>
+      </div>
+      <label class="search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+        <input id="query" type="search" aria-label="Поиск по теме или имени" placeholder="Поиск по теме или имени" autocomplete="off" spellcheck="false">
+      </label>
+      <button id="new-chat" type="button" title="Открыть новое письмо в Thunderbird" disabled>＋ Новый чат</button>
+      <div id="new-chat-status" role="status"></div>
+    </header>
+    <div id="threads" role="group" aria-label="Список цепочек"></div>
+    <div id="notice" role="status"></div>
+  </aside>
+  <main>
+    <header id="head" class="bar" hidden>
+      <button id="back" aria-label="К списку цепочек">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5-7 7 7 7"/></svg>
+      </button>
+      <div>
+        <h2 id="subject" dir="auto" tabindex="-1"></h2>
+        <div id="meta" dir="auto"></div>
+      </div>
+      <div id="head-actions">
+        <button id="local-unread" type="button" title="Отметка только в Чатах, без изменений в Gmail" aria-label="Пометить чат непрочитанным">Пометить непрочитанным</button>
+        <button id="original" title="Открыть последнее письмо в Thunderbird">Открыть письмо</button>
+        <button id="close-chat" type="button" title="Закрыть чат" aria-label="Закрыть чат">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+    </header>
+    <section id="feed" tabindex="0" aria-label="Письма в цепочке"></section>
+    <div id="error" role="alert"></div>
+    <footer id="actions" hidden>
+      <label id="reply-target" for="reply-text">Написать ответ</label>
+      <textarea id="reply-text" rows="2" dir="auto" placeholder="Написать ответ…" aria-describedby="reply-hint"></textarea>
+      <div class="reply-controls">
+        <small id="reply-hint">Проверка адресата и отправка в Thunderbird</small>
+        <button id="clear-reply" type="button" hidden>Очистить</button>
+        <button id="native-reply-only" type="button" title="Открыть обычный ответ и вставить текст вручную" hidden>Обычный ответ</button>
+        <button id="reply" type="button">Ответить в Thunderbird</button>
+      </div>
+      <div id="reply-status" role="status"></div>
+    </footer>
+  </main>
+</body>
+</html>
